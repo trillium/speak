@@ -258,15 +258,15 @@ curl -s -X POST localhost:8765/turn -H 'Content-Type: application/json' \
 | Route | Who | What |
 |-------|-----|------|
 | `POST /turn` `{session, agent, speaker, cwd, text, timeout?}` | agent hook | Queue behind any open turn, then summarize, speak (announced with the speaker's name), open a reply window, long-poll. Returns `{"status":"replied","text":...}`, `cancelled` or `timeout`. |
-| `POST /cancel` `{session?}` | agent hook | Close the open window. |
-| `GET /state[?since=REV&wait=SECONDS]` | anyone allowed | `idle`, `speaking` or `listening`, plus the open turn; with `since` it blocks until something changes. |
+| `POST /cancel` `{session?}` | agent hook | Close the open window and drop that session's queued turns (they answer `cancelled`). |
+| `GET /state[?since=REV&wait=SECONDS]` | anyone allowed | `idle`, `speaking` or `listening`, the open turn and `queued` (how many turns wait); with `since` it blocks until something changes. |
 | `POST /spoken` `{turn}`, `POST /reply` `{text, turn?}` | PWA | Speech finished; the answer. A reply with nobody waiting is kept as an open bead. |
 
 One turn runs at a time; later turns queue in arrival order. A hook that hangs up frees its place.
 
 **Access.** Loopback is this machine. A tailnet peer is accepted only when
 `tailscale whois` shows the same tailnet user as this node; everything else is
-refused with 403, as are a foreign `Host` header, any request whose `Origin` is not the desk's own, and a POST whose `Content-Type` is not exactly `application/json`. Listening is bound only to the
+refused with 403, as are a foreign `Host` header and any request whose `Origin` is not the desk's own; a POST whose `Content-Type` is not exactly `application/json` gets 415. Listening is bound only to the
 addresses in `listen`.
 
 **Summary model (configuration).** `~/.config/voice-desk/config.json`

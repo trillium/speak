@@ -21,10 +21,19 @@ sys.path.insert(0, str(ROOT / "lib"))
 
 from voicedesk import config, server, summary  # noqa: E402
 from voicedesk.beads import BeadStore  # noqa: E402
-from voicedesk.desk import Desk  # noqa: E402
+from voicedesk.desk import Desk, Dropped  # noqa: E402
 from voicedesk.gate import Gate  # noqa: E402
 
 SECRET = "the quarterly figures are in the blue folder"
+
+
+def until(cond, limit=5.0):
+    """Poll cond; fail the test instead of hanging when it never holds."""
+    end = time.time() + limit
+    while not cond():
+        if time.time() > end:
+            raise AssertionError("condition not reached in %ss" % limit)
+        time.sleep(0.02)
 
 
 class Proc:
@@ -82,15 +91,26 @@ class DeskTests(unittest.TestCase):
     def test_queued_turn_gives_up_on_timeout_hangup_and_cancel(self):
         desk, _, _ = make_desk()
         desk.begin("s1", "claude", "one")
-        self.assertIsNone(desk.begin("s2", "pi", "two", timeout=0.05))
-        self.assertIsNone(desk.begin("s2", "pi", "two", gone=lambda: True))
+        with self.assertRaises(Dropped) as c:
+            desk.begin("s2", "pi", "two", timeout=0.05)
+        self.assertEqual(c.exception.reason, "timeout")
+        with self.assertRaises(Dropped) as c:
+            desk.begin("s2", "pi", "two", gone=lambda: True)
+        self.assertEqual(c.exception.reason, "cancelled")
         out = []
-        th = threading.Thread(target=lambda: out.append(desk.begin("s3", "pi", "x")))
+
+        def queued():
+            try:
+                desk.begin("s3", "pi", "x")
+            except Dropped as d:
+                out.append(d.reason)
+
+        th = threading.Thread(target=queued)
         th.start()
-        time.sleep(0.2)
+        until(lambda: desk.state()["queued"] == 1)
         self.assertTrue(desk.cancel("s3"))
         th.join(5)
-        self.assertEqual(out, [None])
+        self.assertEqual(out, ["cancelled"])
         self.assertEqual(desk.state()["queued"], 0)
 
     def test_turn_ids_differ_across_desk_restarts(self):
@@ -297,9 +317,7 @@ class HttpTests(unittest.TestCase):
         t = threading.Thread(target=lambda: result.update(
             r=self.req("POST", "/turn", {"session": "s1", "speaker": "claude", "text": SECRET})))
         t.start()
-        deadline = time.time() + 5
-        while self.req("GET", "/state")[1]["state"] != "speaking" and time.time() < deadline:
-            time.sleep(0.02)
+        until(lambda: self.req("GET", "/state")[1]["state"] == "speaking")
         st = self.req("GET", "/state")[1]
         self.assertEqual((st["state"], st["turn"]["summary"]), ("speaking", "A short update."))
         self.assertEqual(self.req("POST", "/spoken", {"turn": st["turn"]["id"]})[1], {"ok": True})
@@ -316,11 +334,25 @@ class HttpTests(unittest.TestCase):
         t = threading.Thread(target=lambda: result.update(
             r=self.req("POST", "/turn", {"session": "s1", "text": "one"})))
         t.start()
-        while self.req("GET", "/state")[1]["state"] == "idle":
-            time.sleep(0.02)
+        until(lambda: self.req("GET", "/state")[1]["state"] != "idle")
         self.assertEqual(self.req("POST", "/cancel", {"session": "s1"})[1], {"cancelled": True})
         t.join(5)
         self.assertEqual(result["r"], (200, {"status": "cancelled"}))
+
+    def test_cancelled_queued_turn_answers_cancelled(self):
+        first = threading.Thread(target=lambda: self.req("POST", "/turn", {"session": "a", "text": "t"}))
+        first.start()
+        until(lambda: self.req("GET", "/state")[1]["state"] != "idle")
+        out = {}
+        q = threading.Thread(target=lambda: out.update(
+            r=self.req("POST", "/turn", {"session": "b", "text": "t"})))
+        q.start()
+        until(lambda: self.req("GET", "/state")[1]["queued"] == 1)
+        self.req("POST", "/cancel", {"session": "b"})
+        q.join(5)
+        self.assertEqual(out["r"], (200, {"status": "cancelled"}))
+        self.req("POST", "/cancel", {"session": "a"})
+        first.join(5)
 
     def test_second_agent_is_queued_then_spoken_after_first(self):
         results = {}
@@ -330,18 +362,15 @@ class HttpTests(unittest.TestCase):
 
         a = threading.Thread(target=post, args=("a",))
         a.start()
-        while self.req("GET", "/state")[1]["state"] == "idle":
-            time.sleep(0.02)
+        until(lambda: self.req("GET", "/state")[1]["state"] != "idle")
         b = threading.Thread(target=post, args=("b",))
         b.start()
-        while self.req("GET", "/state")[1]["queued"] != 1:
-            time.sleep(0.02)
+        until(lambda: self.req("GET", "/state")[1]["queued"] == 1)
         st = self.req("GET", "/state")[1]
         self.assertEqual(st["turn"]["speaker"], "a")
         self.req("POST", "/reply", {"text": "to a"})
         a.join(5)
-        while self.req("GET", "/state")[1]["turn"] is None or self.req("GET", "/state")[1]["turn"]["speaker"] != "b":
-            time.sleep(0.02)
+        until(lambda: (self.req("GET", "/state")[1]["turn"] or {}).get("speaker") == "b")
         self.req("POST", "/reply", {"text": "to b"})
         b.join(5)
         self.assertEqual(results["a"][1]["text"], "to a")

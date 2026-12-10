@@ -12,6 +12,8 @@ import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from .desk import Dropped
+
 PWA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pwa")
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -79,8 +81,10 @@ def make_handler(desk, gate, cfg, log, self_dns=""):
             if not host_ok(host):
                 self._send(403, {"error": "bad host"})
                 return False
-            # Browsers always send Origin on cross-site requests; hooks and
-            # curl send none. The PWA is same-origin, so Origin == Host.
+            # Browsers send Origin on POSTs and CORS requests, so this stops
+            # cross-site writes; hooks and curl send none. Plain cross-site
+            # GETs carry no Origin, but their responses are unreadable to the
+            # page. The PWA is same-origin, so Origin == Host.
             origin = self.headers.get("Origin")
             if origin is not None and urlparse(origin).netloc != host:
                 self._send(403, {"error": "bad origin"})
@@ -169,11 +173,12 @@ def make_handler(desk, gate, cfg, log, self_dns=""):
                     raise ValueError
             except (TypeError, ValueError):
                 return self._send(400, {"error": "bad timeout"})
-            t = desk.begin(str(data.get("session", "unknown")),
-                           str(data.get("speaker", data.get("agent", "agent"))),
-                           text, timeout, gone=self._hung_up)
-            if t is None:  # cancelled, hung up or out of time while queued
-                return self._send(200, {"status": "timeout"})
+            try:
+                t = desk.begin(str(data.get("session", "unknown")),
+                               str(data.get("speaker", data.get("agent", "agent"))),
+                               text, timeout, gone=self._hung_up)
+            except Dropped as d:
+                return self._send(200, {"status": d.reason})
             outcome, reply = desk.wait(t, gone=self._hung_up)
             if outcome == "replied":
                 return self._send(200, {"status": "replied", "text": reply})

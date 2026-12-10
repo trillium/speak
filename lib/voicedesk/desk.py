@@ -12,6 +12,14 @@ import threading
 import time
 
 
+class Dropped(Exception):
+    """A queued turn never got the slot; reason is cancelled or timeout."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
 class Turn:
     def __init__(self, tid, session, speaker, text, deadline):
         self.id = tid
@@ -46,18 +54,20 @@ class Desk:
 
     def begin(self, session, speaker, text, timeout=1800, gone=lambda: False):
         """Wait for the single slot in arrival order, then claim it. Returns
-        the Turn, or None when the caller hung up, was cancelled or ran out of
-        time while queued."""
+        the Turn, or raises Dropped("cancelled") when the caller hung up or was
+        cancelled while queued, Dropped("timeout") when it ran out of time."""
         deadline = self._clock() + timeout
         ticket = {"session": session, "cancelled": False}
         with self._cv:
             self._queue.append(ticket)
             self._bump()
             while not (self._turn is None and self._queue[0] is ticket):
-                if ticket["cancelled"] or gone() or self._clock() >= deadline:
+                reason = ("timeout" if ticket["cancelled"] or gone()
+                          else "timeout" if self._clock() >= deadline else None)
+                if reason:
                     self._queue.remove(ticket)
                     self._bump()
-                    return None
+                    raise Dropped(reason)
                 self._cv.wait(1.0)
             self._queue.popleft()
             self._seq += 1
