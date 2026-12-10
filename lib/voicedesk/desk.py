@@ -62,7 +62,7 @@ class Desk:
             self._queue.append(ticket)
             self._bump()
             while not (self._turn is None and self._queue[0] is ticket):
-                reason = ("timeout" if ticket["cancelled"] or gone()
+                reason = ("cancelled" if ticket["cancelled"] or gone()
                           else "timeout" if self._clock() >= deadline else None)
                 if reason:
                     self._queue.remove(ticket)
