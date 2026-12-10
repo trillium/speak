@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Voice desk daemon. Config: ~/.config/voice-desk/config.json (VOICE_DESK_CONFIG)."""
+
+import os
+import signal
+import subprocess
+import sys
+import threading
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "lib"))
+
+from voicedesk import config, gate as gatemod, server, summary  # noqa: E402
+from voicedesk.beads import BeadStore  # noqa: E402
+from voicedesk.desk import Desk  # noqa: E402
+
+
+def log(fmt, *args):
+    print(fmt % args if args else fmt, file=sys.stderr, flush=True)
+
+
+def main():
+    cfg = config.load()
+    self_user, self_dns = None, ""
+    try:
+        self_user, self_dns = gatemod.tailscale_self()
+    except Exception as e:
+        log("tailscale unavailable (%s): loopback only", type(e).__name__)
+    addrs = []
+    for a in cfg["listen"]:
+        if a == "tailscale":
+            try:
+                a = subprocess.run(["tailscale", "ip", "-4"], capture_output=True,
+                                   text=True, timeout=10, check=True).stdout.split()[0]
+            except Exception:
+                continue
+        addrs.append(a)
+    scfg = cfg["summary"]
+    desk = Desk(lambda t: summary.summarize(t, scfg),
+                BeadStore(cfg["inbox"], log=log), log)
+    servers = server.serve(desk, gatemod.Gate(self_user=self_user), cfg, log, addrs, self_dns)
+    log("voice-desk listening on %s:%d summary=%s/%s", ",".join(addrs), cfg["port"],
+        scfg["provider"], scfg["model"])
+    stop = threading.Event()
+    for s in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(s, lambda *_: stop.set())
+    stop.wait()
+    for s in servers:
+        s.shutdown()
+
+
+if __name__ == "__main__":
+    main()

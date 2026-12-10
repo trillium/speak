@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon.png">
+<title>Voice desk</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; min-height:100vh; display:flex; flex-direction:column; background:#11141a; color:#e8eaed;
+         font:17px/1.4 -apple-system, system-ui, sans-serif; padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom); box-sizing:border-box; }
+  header { padding:16px 0 8px; color:#9aa0a6; font-size:14px; }
+  #status { font-weight:600; color:#e8eaed; }
+  #orb { width:120px; height:120px; border-radius:50%; margin:24px auto; background:#3b82f6; opacity:.35; transition:opacity .3s, transform .3s; }
+  body[data-state=speaking] #orb { opacity:1; animation:pulse 1.2s ease-in-out infinite; }
+  body[data-state=listening] #orb { opacity:.9; background:#22c55e; }
+  @keyframes pulse { 50% { transform:scale(1.12); } }
+  @media (prefers-reduced-motion:reduce) { body[data-state=speaking] #orb { animation:none; } }
+  #log { flex:1; overflow:auto; }
+  .msg { margin:8px 0; padding:10px 12px; border-radius:12px; background:#1c212b; }
+  .msg.me { background:#1e3a5f; margin-left:32px; }
+  .msg small { display:block; color:#9aa0a6; font-size:12px; }
+  form { display:flex; gap:8px; padding:12px 0; }
+  input { flex:1; font:inherit; padding:12px; border-radius:10px; border:1px solid #2d3340; background:#1c212b; color:inherit; }
+  button { font:inherit; padding:12px 14px; border-radius:10px; border:0; background:#3b82f6; color:#fff; }
+  button.alt { background:#2d3340; }
+  button:disabled { opacity:.4; }
+</style>
+</head>
+<body data-state="idle">
+<header>Voice desk · <span id="status">tap Start</span></header>
+<div id="orb" aria-hidden="true"></div>
+<div id="log" aria-live="polite"></div>
+<form id="f">
+  <button type="button" id="mic" class="alt" disabled>Talk</button>
+  <input id="t" placeholder="Type a reply" autocomplete="off" enterkeyhint="send" disabled>
+  <button id="send" disabled>Send</button>
+</form>
+<button id="start" style="margin-bottom:12px">Start</button>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let rev = 0, started = false, current = null, spokenFor = null, rec = null;
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+function add(cls, who, text) {
+  const d = document.createElement("div");
+  d.className = "msg " + cls;
+  const s = document.createElement("small"); s.textContent = who;
+  d.append(s, document.createTextNode(text));
+  $("log").append(d); d.scrollIntoView();
+}
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  return r.json();
+}
+function ui(state) {
+  document.body.dataset.state = state;
+  $("status").textContent = started ? state : "tap Start";
+  const open = started && (state === "listening" || state === "speaking");
+  $("t").disabled = $("send").disabled = !started;
+  $("mic").disabled = !(started && SR);
+}
+function speak(turn) {
+  spokenFor = turn.id;
+  add("agent", turn.speaker, turn.summary);
+  const done = () => post("/spoken", { turn: turn.id });
+  if (!("speechSynthesis" in window)) return done();
+  const u = new SpeechSynthesisUtterance(turn.summary);
+  u.onend = u.onerror = done;
+  speechSynthesis.cancel(); speechSynthesis.speak(u);
+}
+function listen() {
+  if (!SR || rec) return;
+  rec = new SR(); rec.lang = "en-US"; rec.interimResults = false;
+  rec.onresult = e => send(e.results[0][0].transcript);
+  rec.onend = () => { rec = null; };
+  rec.start();
+}
+async function send(text) {
+  text = text.trim(); if (!text) return;
+  add("me", "you", text);
+  await post("/reply", { text, turn: current });
+  $("t").value = "";
+}
+async function loop() {
+  for (;;) {
+    try {
+      const s = await (await fetch("/state?since=" + rev + "&wait=25")).json();
+      rev = s.rev; current = s.turn ? s.turn.id : null;
+      ui(s.state);
+      if (s.turn && s.turn.summary && spokenFor !== s.turn.id) speak(s.turn);
+      if (s.state === "listening") listen();
+    } catch (e) { await new Promise(r => setTimeout(r, 2000)); }
+  }
+}
+$("start").onclick = () => {
+  // Speech synthesis must be unlocked by a tap on iOS.
+  started = true; $("start").remove();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+  ui(document.body.dataset.state); loop();
+};
+$("f").onsubmit = e => { e.preventDefault(); send($("t").value); };
+$("mic").onclick = listen;
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+</script>
+</body>
+</html>

@@ -239,6 +239,59 @@ echo '{"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message
 - Stop hooks check `stop_hook_active` to prevent infinite loops
 - All hooks run with `async: true` so they never block Claude
 
+## Voice desk
+
+`bin/voice-desk` is a small HTTP service that relays an agent's reply to a
+spoken surface and carries the spoken answer back. The first surface is a
+rudimentary live-voice progressive web app served by the desk itself (open the
+desk's address on your phone, then Add to Home Screen, then tap Start). It
+speaks with the browser's speech synthesis and listens with the browser's
+speech recognition, or takes a typed reply.
+
+```bash
+bin/voice-desk                      # listens on 127.0.0.1 and this node's tailnet IPv4, port 8765
+curl -s -X POST localhost:8765/turn -H 'Content-Type: application/json' \
+  -d '{"session":"s1","speaker":"claude","text":"I finished the refactor."}'
+# long-polls until you answer in the PWA: {"status":"replied","text":"..."}
+```
+
+| Route | Who | What |
+|-------|-----|------|
+| `POST /turn` `{session, agent, speaker, cwd, text, timeout?}` | agent hook | Summarize, speak, open a reply window, long-poll. Returns `{"status":"replied","text":...}`, `cancelled` or `timeout`. `409` while another turn is open. |
+| `POST /cancel` `{session?}` | agent hook | Close the open window. |
+| `GET /state[?since=REV&wait=SECONDS]` | anyone allowed | `idle`, `speaking` or `listening`, plus the open turn; with `since` it blocks until something changes. |
+| `POST /spoken` `{turn}`, `POST /reply` `{text, turn?}` | PWA | Speech finished; the answer. A reply with nobody waiting is kept as an open bead. |
+
+One turn runs at a time. A hook that hangs up frees the slot.
+
+**Access.** Loopback is this machine. A tailnet peer is accepted only when
+`tailscale whois` shows the same tailnet user as this node; everything else is
+refused with 403, as is a foreign `Host` header. Listening is bound only to the
+addresses in `listen`.
+
+**Summary model (configuration).** `~/.config/voice-desk/config.json`
+(`VOICE_DESK_CONFIG` overrides the path) is merged over the defaults in
+`lib/voicedesk/config.py`. The default is a local Qwen3.5-4B behind an
+OpenAI-style endpoint on this machine:
+
+```json
+{"summary": {"provider": "openai", "model": "qwen3.5-4b",
+             "base_url": "http://127.0.0.1:8080/v1", "max_words": 40}}
+```
+
+Switch to another local model or any OpenAI-style endpoint by changing
+`model`, `base_url` and (for a hosted one) `api_key_env`; use
+`"provider": "haiku"` for `bin/summarize`, or `"whole"` to speak the reply
+unchanged. Restart the desk after editing. If the model is unreachable the turn
+still proceeds with the reply cut to `max_words`.
+
+**Inbox beads.** Every reply becomes a bead in the inbox store (`inbox.store`,
+default `~/data/inbox/.beads`, written with `bd` using `BEADS_DIR`) with labels
+`voice-reply`, `speaker:<name>`, `session:<id>`, `zone:voice` and metadata
+`{"zone":"voice"}`; the zone keeps zoneless-inbox workers from acting on it. It
+is closed once delivered to the waiting session and left open otherwise. A
+failing `bd` never fails a turn. Reply text is never written to the desk's log.
+
 ## Voices
 
 Kokoro voice naming convention:
