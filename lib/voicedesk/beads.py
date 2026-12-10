@@ -11,10 +11,15 @@ class BeadStore:
         self.log = log or (lambda *a: None)
 
     def _bd(self, args):
-        store = self.cfg["store"]
-        env = dict(os.environ, BEADS_DIR=store)
-        return self.run([self.cfg["bd"], *args], env=env,
-                        cwd=os.path.dirname(store) or None,
+        # With no store configured the command is the store's own generated
+        # wrapper, which loads the shared Dolt host settings and picks the
+        # store itself; plain bd would be refused by the server.
+        store = self.cfg.get("store")
+        env = dict(os.environ)
+        if store:
+            env["BEADS_DIR"] = store
+        return self.run([os.path.expanduser(self.cfg["bd"]), *args], env=env,
+                        cwd=(os.path.dirname(store) or None) if store else None,
                         capture_output=True, text=True, timeout=30)
 
     def create(self, speaker, session, text):
@@ -22,7 +27,7 @@ class BeadStore:
         if not self.cfg.get("enabled"):
             return None
         zone = self.cfg["zone"]
-        args = ["create", f"Voice reply from {speaker}",
+        args = ["create", f"Voice reply to {speaker}",
                 "--description", text, "--silent", "-t", "task",
                 "--labels", ",".join([
                     "voice-reply", f"speaker:{speaker}", f"session:{session}",

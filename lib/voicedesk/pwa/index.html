@@ -70,7 +70,7 @@ function speak(turn) {
   add("agent", turn.speaker, turn.summary);
   const done = () => post("/spoken", { turn: turn.id });
   if (!("speechSynthesis" in window)) return done();
-  const u = new SpeechSynthesisUtterance(turn.summary);
+  const u = new SpeechSynthesisUtterance(turn.speaker + " says: " + turn.summary);
   u.onend = u.onerror = done;
   speechSynthesis.cancel(); speechSynthesis.speak(u);
 }

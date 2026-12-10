@@ -52,7 +52,9 @@ def _http_post(url, body, headers, timeout):
 def _haiku(text, cfg, _post):
     cmd = [os.path.join(ROOT, "bin", "summarize"),
            "--max-words", str(cfg["max_words"])]
-    if cfg.get("model"):
+    # model defaults to the local Qwen name; only a Claude model id is
+    # meant for claude -p, otherwise bin/summarize's own default applies.
+    if str(cfg.get("model", "")).startswith("claude"):
         cmd += ["--model", cfg["model"]]
     r = subprocess.run(cmd, input=text, capture_output=True, text=True,
                        timeout=cfg["timeout_s"] + 30)

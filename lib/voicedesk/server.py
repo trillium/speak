@@ -1,6 +1,7 @@
 """HTTP surface: /turn long-poll for agents, /state /spoken /reply for the PWA."""
 
 import ipaddress
+import math
 import json
 import os
 import select
@@ -10,8 +11,6 @@ import threading
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
-
-from .desk import Busy
 
 PWA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "pwa")
 STATIC = {
@@ -76,13 +75,23 @@ def make_handler(desk, gate, cfg, log, self_dns=""):
                 self._send(403, {"error": "forbidden"})
                 return False
             # A rebinding page would reach us under its own hostname.
-            if not host_ok(self.headers.get("Host", "")):
+            host = self.headers.get("Host", "")
+            if not host_ok(host):
                 self._send(403, {"error": "bad host"})
+                return False
+            # Browsers always send Origin on cross-site requests; hooks and
+            # curl send none. The PWA is same-origin, so Origin == Host.
+            origin = self.headers.get("Origin")
+            if origin is not None and urlparse(origin).netloc != host:
+                self._send(403, {"error": "bad origin"})
                 return False
             return True
 
         def _json(self):
-            if "application/json" not in self.headers.get("Content-Type", ""):
+            # Exact media type: text/plain with an application/json parameter
+            # is a preflight-free cross-site request.
+            media = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            if media != "application/json":
                 self._send(415, {"error": "content-type must be application/json"})
                 return None
             try:
@@ -156,14 +165,16 @@ def make_handler(desk, gate, cfg, log, self_dns=""):
                 return self._send(400, {"error": "text required"})
             try:
                 timeout = min(float(data.get("timeout", default_timeout)), default_timeout)
+                if not math.isfinite(timeout):
+                    raise ValueError
             except (TypeError, ValueError):
                 return self._send(400, {"error": "bad timeout"})
-            try:
-                t = desk.begin(str(data.get("session", "unknown")),
-                               str(data.get("speaker", data.get("agent", "agent"))), text)
-            except Busy:
-                return self._send(409, {"error": "busy"})
-            outcome, reply = desk.wait(t, timeout, gone=self._hung_up)
+            t = desk.begin(str(data.get("session", "unknown")),
+                           str(data.get("speaker", data.get("agent", "agent"))),
+                           text, timeout, gone=self._hung_up)
+            if t is None:  # cancelled, hung up or out of time while queued
+                return self._send(200, {"status": "timeout"})
+            outcome, reply = desk.wait(t, gone=self._hung_up)
             if outcome == "replied":
                 return self._send(200, {"status": "replied", "text": reply})
             self._send(200, {"status": outcome})

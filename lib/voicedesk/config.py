@@ -44,16 +44,20 @@ DEFAULTS = {
     # worker, which claims zoneless inbox items, from acting on a reply.
     "inbox": {
         "enabled": True,
-        "store": os.path.expanduser("~/data/inbox/.beads"),
+        # The store's generated wrapper (absolute: launchd's PATH lacks
+        # ~/.local/bin) chooses the store. Set "store" and "bd": "bd" to
+        # write to another beads database instead.
+        "store": None,
         "zone": "voice",
-        "bd": "bd",
+        "bd": "~/.local/bin/inbox",
     },
 }
 
 
 def _merge(base, over):
     for k, v in over.items():
-        if isinstance(v, dict) and isinstance(base.get(k), dict):
+        # extra_body is replaced whole so a file can clear the default with {}.
+        if isinstance(v, dict) and isinstance(base.get(k), dict) and k != "extra_body":
             _merge(base[k], v)
         else:
             base[k] = v

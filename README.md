@@ -257,16 +257,16 @@ curl -s -X POST localhost:8765/turn -H 'Content-Type: application/json' \
 
 | Route | Who | What |
 |-------|-----|------|
-| `POST /turn` `{session, agent, speaker, cwd, text, timeout?}` | agent hook | Summarize, speak, open a reply window, long-poll. Returns `{"status":"replied","text":...}`, `cancelled` or `timeout`. `409` while another turn is open. |
+| `POST /turn` `{session, agent, speaker, cwd, text, timeout?}` | agent hook | Queue behind any open turn, then summarize, speak (announced with the speaker's name), open a reply window, long-poll. Returns `{"status":"replied","text":...}`, `cancelled` or `timeout`. |
 | `POST /cancel` `{session?}` | agent hook | Close the open window. |
 | `GET /state[?since=REV&wait=SECONDS]` | anyone allowed | `idle`, `speaking` or `listening`, plus the open turn; with `since` it blocks until something changes. |
 | `POST /spoken` `{turn}`, `POST /reply` `{text, turn?}` | PWA | Speech finished; the answer. A reply with nobody waiting is kept as an open bead. |
 
-One turn runs at a time. A hook that hangs up frees the slot.
+One turn runs at a time; later turns queue in arrival order. A hook that hangs up frees its place.
 
 **Access.** Loopback is this machine. A tailnet peer is accepted only when
 `tailscale whois` shows the same tailnet user as this node; everything else is
-refused with 403, as is a foreign `Host` header. Listening is bound only to the
+refused with 403, as are a foreign `Host` header, any request whose `Origin` is not the desk's own, and a POST whose `Content-Type` is not exactly `application/json`. Listening is bound only to the
 addresses in `listen`.
 
 **Summary model (configuration).** `~/.config/voice-desk/config.json`
@@ -280,17 +280,23 @@ OpenAI-style endpoint on this machine:
 ```
 
 Switch to another local model or any OpenAI-style endpoint by changing
-`model`, `base_url` and (for a hosted one) `api_key_env`; use
-`"provider": "haiku"` for `bin/summarize`, or `"whole"` to speak the reply
-unchanged. Restart the desk after editing. If the model is unreachable the turn
+`model`, `base_url` and (for a hosted one) `api_key_env`. The default
+`extra_body` (`chat_template_kwargs`, which turns off Qwen thinking) is
+replaced whole by whatever the file sets; use `"extra_body": {}` for an
+endpoint that rejects unknown arguments. Use `"provider": "haiku"` for
+`bin/summarize` (`model` is passed on only when it is a `claude-*` id), or
+`"whole"` to speak the reply unchanged. Restart the desk after editing. If the model is unreachable the turn
 still proceeds with the reply cut to `max_words`.
 
-**Inbox beads.** Every reply becomes a bead in the inbox store (`inbox.store`,
-default `~/data/inbox/.beads`, written with `bd` using `BEADS_DIR`) with labels
-`voice-reply`, `speaker:<name>`, `session:<id>`, `zone:voice` and metadata
-`{"zone":"voice"}`; the zone keeps zoneless-inbox workers from acting on it. It
-is closed once delivered to the waiting session and left open otherwise. A
-failing `bd` never fails a turn. Reply text is never written to the desk's log.
+**Inbox beads.** Every answer becomes a bead with labels `voice-reply`,
+`speaker:<agent>`, `session:<id>`, `zone:voice` and metadata
+`{"zone":"voice"}`, holding the answer's text. It is written through the
+inbox store's generated wrapper (`inbox.bd`, default `~/.local/bin/inbox`),
+which loads the shared Dolt host settings and picks the store; set
+`inbox.store` and `"bd": "bd"` to write to another beads database. The bead is
+closed once the answer reaches the waiting session and left open when nobody
+was waiting. A failing write never fails a turn. Reply text is never written to
+the desk's log.
 
 ## Voices
 
@@ -403,6 +409,7 @@ Response: JSON result (length-prefixed + zero terminator).
 python3 -m unittest discover -s test -v
 ```
 
-Covers the Deepgram engine (voice/API-key/URL validation, request shape,
+Covers the voice desk (`test/test_voicedesk.py`: queueing, gate, origin and
+content-type checks, beads, summary configuration) and the Deepgram engine (voice/API-key/URL validation, request shape,
 `--engine`/settings wiring in `bin/speak`, daemon render path) with the network
 stubbed; no API key or live call is needed.
