@@ -36,7 +36,7 @@ async function standInDesk() {
 	};
 }
 
-function harness(url: string, entries: any[], idle = true) {
+function harness(url: string, entries: any[], idle = true, mode = "tui") {
 	const handlers: Record<string, Function> = {};
 	const commands: Record<string, any> = {};
 	const sent: any[] = [];
@@ -48,6 +48,7 @@ function harness(url: string, entries: any[], idle = true) {
 		appendEntry: (customType: string, data: any) => entries.push({ type: "custom", customType, data }),
 	};
 	const ctx: any = {
+		mode,
 		isIdle: () => idle,
 		ui: { notify: (m: string) => notes.push(m) },
 		sessionManager: { getBranch: () => entries, getSessionId: () => "sess-1", getCwd: () => "/work/robots" },
@@ -255,4 +256,17 @@ test("a forked session inherits the entries but not the opt-in", () => {
 	const parent = [{ type: "custom", customType: "voice-desk", data: { on: true, session: "parent" } }];
 	assert.equal(savedOptIn(parent, "parent"), true);
 	assert.equal(savedOptIn(parent, "fork"), false);
+});
+
+test("a headless session_start does not restore a saved voice-on", async () => {
+	const desk = await standInDesk();
+	const entries = [...reply("Done."), { type: "custom", customType: "voice-desk", data: { on: true, session: "sess-1" } }];
+	for (const mode of ["print", "json", "rpc"]) {
+		const h = harness(desk.url, entries, true, mode);
+		await h.start();
+		await h.settle();
+	}
+	await tick();
+	assert.deepEqual(desk.reqs, []);
+	desk.close();
 });

@@ -139,8 +139,9 @@ export default function (pi: ExtensionAPI, opts: { url?: string } = {}) {
 
 	// The marker lives in the session, so /reload and --continue keep the choice
 	// while a new session starts off.
+	// Headless modes (print, json, rpc) are not covered, so they never restore it.
 	pi.on("session_start", async (_event, ctx) => {
-		enabled = savedOptIn(ctx.sessionManager.getBranch(), ctx.sessionManager.getSessionId());
+		enabled = ctx.mode === "tui" && savedOptIn(ctx.sessionManager.getBranch(), ctx.sessionManager.getSessionId());
 	});
 
 	pi.on("agent_settled", async (event, ctx) => {
