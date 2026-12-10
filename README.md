@@ -239,6 +239,65 @@ echo '{"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message
 - Stop hooks check `stop_hook_active` to prevent infinite loops
 - All hooks run with `async: true` so they never block Claude
 
+## Voice desk
+
+`bin/voice-desk` is a small HTTP service that relays an agent's reply to a
+spoken surface and carries the spoken answer back. The first surface is a
+rudimentary live-voice progressive web app served by the desk itself (open the
+desk's address on your phone, then Add to Home Screen, then tap Start). It
+speaks with the browser's speech synthesis and listens with the browser's
+speech recognition, or takes a typed reply.
+
+```bash
+bin/voice-desk                      # listens on 127.0.0.1 and this node's tailnet IPv4, port 8765
+curl -s -X POST localhost:8765/turn -H 'Content-Type: application/json' \
+  -d '{"session":"s1","speaker":"claude","text":"I finished the refactor."}'
+# long-polls until you answer in the PWA: {"status":"replied","text":"..."}
+```
+
+| Route | Who | What |
+|-------|-----|------|
+| `POST /turn` `{session, agent, speaker, cwd, text, timeout?}` | agent hook | Queue behind any open turn, then summarize, speak (announced with the speaker's name), open a reply window, long-poll. Returns `{"status":"replied","text":...}`, `cancelled` or `timeout`. |
+| `POST /cancel` `{session?}` | agent hook | Close the open window and drop that session's queued turns (they answer `cancelled`). |
+| `GET /state[?since=REV&wait=SECONDS]` | anyone allowed | `idle`, `speaking` or `listening`, the open turn and `queued` (how many turns wait); with `since` it blocks until something changes. |
+| `POST /spoken` `{turn}`, `POST /reply` `{text, turn?}` | PWA | Speech finished; the answer. A reply with nobody waiting is kept as an open bead. |
+
+One turn runs at a time; later turns queue in arrival order. A hook that hangs up frees its place.
+
+**Access.** Loopback is this machine. A tailnet peer is accepted only when
+`tailscale whois` shows the same tailnet user as this node; everything else is
+refused with 403, as are a foreign `Host` header and any request whose `Origin` is not the desk's own; a POST whose `Content-Type` is not exactly `application/json` gets 415. Listening is bound only to the
+addresses in `listen`.
+
+**Summary model (configuration).** `~/.config/voice-desk/config.json`
+(`VOICE_DESK_CONFIG` overrides the path) is merged over the defaults in
+`lib/voicedesk/config.py`. The default is a local Qwen3.5-4B behind an
+OpenAI-style endpoint on this machine:
+
+```json
+{"summary": {"provider": "openai", "model": "qwen3.5-4b",
+             "base_url": "http://127.0.0.1:8080/v1", "max_words": 40}}
+```
+
+Switch to another local model or any OpenAI-style endpoint by changing
+`model`, `base_url` and (for a hosted one) `api_key_env`. The default
+`extra_body` (`chat_template_kwargs`, which turns off Qwen thinking) is
+replaced whole by whatever the file sets; use `"extra_body": {}` for an
+endpoint that rejects unknown arguments. Use `"provider": "haiku"` for
+`bin/summarize` (`model` is passed on only when it is a `claude-*` id), or
+`"whole"` to speak the reply unchanged. Restart the desk after editing. If the model is unreachable the turn
+still proceeds with the reply cut to `max_words`.
+
+**Inbox beads.** Every answer becomes a bead with labels `voice-reply`,
+`speaker:<agent>`, `session:<id>`, `zone:voice` and metadata
+`{"zone":"voice"}`, holding the answer's text. It is written through the
+inbox store's generated wrapper (`inbox.bd`, default `~/.local/bin/inbox`),
+which loads the shared Dolt host settings and picks the store; set
+`inbox.store` and `"bd": "bd"` to write to another beads database. The bead is
+closed once the answer reaches the waiting session and left open when nobody
+was waiting. A failing write never fails a turn. Reply text is never written to
+the desk's log.
+
 ## Voices
 
 Kokoro voice naming convention:
@@ -350,6 +409,7 @@ Response: JSON result (length-prefixed + zero terminator).
 python3 -m unittest discover -s test -v
 ```
 
-Covers the Deepgram engine (voice/API-key/URL validation, request shape,
+Covers the voice desk (`test/test_voicedesk.py`: queueing, gate, origin and
+content-type checks, beads, summary configuration) and the Deepgram engine (voice/API-key/URL validation, request shape,
 `--engine`/settings wiring in `bin/speak`, daemon render path) with the network
 stubbed; no API key or live call is needed.
