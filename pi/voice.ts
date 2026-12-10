@@ -7,15 +7,21 @@
  * A spoken answer arrives as a user message, as if typed. Typing in the pane
  * posts /cancel and drops the wait.
  */
+import http from "node:http";
 import { basename } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export const DEFAULT_URL = "http://127.0.0.1:8765";
 
-/** Text of the newest assistant message among session entries, or "". */
+/**
+ * Text of the newest assistant message in the current run, or "". The search
+ * stops at the newest user message: a run that failed without text must not
+ * resend the previous run's reply.
+ */
 export function lastAssistantText(entries: any[]): string {
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const m = entries[i]?.type === "message" ? entries[i].message : null;
+		if (m?.role === "user") return "";
 		if (m?.role !== "assistant") continue;
 		const c = m.content;
 		const text = typeof c === "string"
@@ -27,18 +33,37 @@ export function lastAssistantText(entries: any[]): string {
 	return "";
 }
 
-export default function (pi: ExtensionAPI, opts: { fetch?: typeof fetch; url?: string } = {}) {
-	const doFetch = opts.fetch ?? fetch;
+const CANCEL_TIMEOUT_MS = 2000;
+
+export default function (pi: ExtensionAPI, opts: { url?: string } = {}) {
 	const base = () => (opts.url ?? process.env.VOICE_DESK_URL ?? DEFAULT_URL).replace(/\/+$/, "");
 	let enabled = false;
 	let pending: { abort: AbortController; session: string } | null = null;
 
-	const post = (path: string, body: object, signal?: AbortSignal) =>
-		doFetch(base() + path, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(body),
-			signal,
+	// node:http, not fetch: pi installs a global fetch dispatcher whose header
+	// timeout is 5 minutes by default, but the desk sends no headers until the
+	// turn ends and waits up to 30.
+	const post = (path: string, body: object, signal?: AbortSignal, timeoutMs?: number) =>
+		new Promise<{ status: number; json: any }>((resolve, reject) => {
+			const payload = JSON.stringify(body);
+			const req = http.request(base() + path, {
+				method: "POST",
+				headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) },
+				signal,
+			}, (res) => {
+				let raw = "";
+				res.setEncoding("utf8");
+				res.on("data", (d) => (raw += d));
+				res.on("end", () => {
+					try { resolve({ status: res.statusCode ?? 0, json: JSON.parse(raw || "{}") }); } catch (e) { reject(e); }
+				});
+				res.on("error", reject);
+			});
+			if (timeoutMs) { // socket idle time; only /cancel sets it
+				req.setTimeout(timeoutMs, () => req.destroy(new Error("desk timed out")));
+			}
+			req.on("error", reject);
+			req.end(payload);
 		});
 
 	// Aborting the poll hangs up, which the desk reads as cancelled; /cancel
@@ -48,7 +73,7 @@ export default function (pi: ExtensionAPI, opts: { fetch?: typeof fetch; url?: s
 		if (!p) return;
 		pending = null;
 		p.abort.abort();
-		await post("/cancel", { session: p.session }).catch(() => {});
+		await post("/cancel", { session: p.session }, undefined, CANCEL_TIMEOUT_MS).catch(() => {});
 	}
 
 	async function wait(text: string, ctx: any) {
@@ -63,10 +88,10 @@ export default function (pi: ExtensionAPI, opts: { fetch?: typeof fetch; url?: s
 				cwd: ctx.sessionManager.getCwd?.(),
 				text,
 			}, mine.abort.signal);
-			const out: any = await r.json();
+			const out = r.json;
 			if (pending !== mine) return;
 			pending = null;
-			if (!r.ok) throw new Error(out?.error ?? `desk answered ${r.status}`);
+			if (r.status !== 200) throw new Error(out?.error ?? `desk answered ${r.status}`);
 			if (out.status === "replied" && typeof out.text === "string" && out.text.trim()) {
 				// Not idle means the pane moved on without the cancel being seen; queue behind it.
 				pi.sendUserMessage(out.text, ctx.isIdle() ? undefined : { deliverAs: "followUp" });

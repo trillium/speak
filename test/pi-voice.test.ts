@@ -1,4 +1,4 @@
-// Intent: the pi voice extension (SPEA-2 pi-extension part): on settle post the
+// Intent: the pi voice extension: on settle post the
 // last reply to the desk and wait; an answer arrives as a user message; typing
 // posts /cancel; opt-in per pane with /voice-on and /voice-off.
 import { test } from "node:test";
@@ -102,19 +102,21 @@ test("on settle the reply is posted to /turn and the answer arrives as a user me
 	desk.close();
 });
 
-test("cancelled and timeout answers send nothing", async () => {
-	const desk = await standInDesk();
-	const h = harness(desk.url, reply("Done."));
-	await h.cmd("voice-on");
-	await h.settle();
-	await desk.turnArrived();
-	desk.answer({ status: "timeout" });
-	await tick();
-	assert.deepEqual(h.sent, []);
-	desk.close();
-});
+for (const status of ["cancelled", "timeout"]) {
+	test(`a ${status} answer sends nothing`, async () => {
+		const desk = await standInDesk();
+		const h = harness(desk.url, reply("Done."));
+		await h.cmd("voice-on");
+		await h.settle();
+		await desk.turnArrived();
+		desk.answer({ status, text: "must not be sent" });
+		await tick();
+		assert.deepEqual(h.sent, []);
+		desk.close();
+	});
+}
 
-test("typed input posts /cancel; the desk's late answer is ignored", async () => {
+test("typed input posts /cancel with the session", async () => {
 	const desk = await standInDesk();
 	const h = harness(desk.url, reply("Done."));
 	await h.cmd("voice-on");
@@ -123,7 +125,6 @@ test("typed input posts /cancel; the desk's late answer is ignored", async () =>
 	await h.input("interactive");
 	await tick();
 	assert.deepEqual(desk.reqs.at(-1), { path: "/cancel", body: { session: "sess-1" } });
-	assert.deepEqual(h.sent, []);
 	desk.close();
 });
 
@@ -153,6 +154,47 @@ test("/voice-off cancels the open wait and stops later posts", async () => {
 	await tick();
 	assert.equal(desk.reqs.length, n);
 	desk.close();
+});
+
+test("session shutdown posts /cancel for the open wait", async () => {
+	const desk = await standInDesk();
+	const h = harness(desk.url, reply("Done."));
+	await h.cmd("voice-on");
+	await h.settle();
+	await desk.turnArrived();
+	await h.shutdown();
+	await tick();
+	assert.deepEqual(desk.reqs.at(-1), { path: "/cancel", body: { session: "sess-1" } });
+	desk.close();
+});
+
+test("a run that failed without text does not resend the previous run's reply", async () => {
+	const desk = await standInDesk();
+	const entries = [
+		...reply("Old reply."),
+		{ type: "message", message: { role: "user", content: "next" } },
+		{ type: "message", message: { role: "assistant", content: [], stopReason: "error" } },
+	];
+	const h = harness(desk.url, entries);
+	await h.cmd("voice-on");
+	await h.settle();
+	await tick();
+	assert.deepEqual(desk.reqs, []);
+	assert.equal(lastAssistantText(entries), "");
+	desk.close();
+});
+
+test("typing never waits long on a desk that does not answer /cancel", async () => {
+	const hung = http.createServer(() => {});
+	await new Promise<void>((r) => hung.listen(0, "127.0.0.1", r));
+	const h = harness(`http://127.0.0.1:${(hung.address() as any).port}`, reply("Done."));
+	await h.cmd("voice-on");
+	await h.settle(); // /turn hangs on this desk
+	await tick();
+	const t = Date.now();
+	await h.input("interactive");
+	assert.ok(Date.now() - t < 4000, "input handler waited on the desk");
+	hung.closeAllConnections(); hung.close();
 });
 
 test("an aborted run (Escape) is not sent to the desk", async () => {

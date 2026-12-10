@@ -422,7 +422,7 @@ Response: JSON result (length-prefixed + zero terminator).
 
 ```bash
 python3 -m unittest discover -s test -v
-node --test test/pi-voice.test.ts   # pi extension (Node 22.6 or newer)
+node --test test/pi-voice.test.ts   # pi extension (Node 22.18, 23.6 or newer)
 ```
 
 Covers the voice desk (`test/test_voicedesk.py`: queueing, gate, origin and
