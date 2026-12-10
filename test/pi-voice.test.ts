@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import extension, { lastAssistantText } from "../pi/voice.ts";
+import extension, { lastAssistantText, savedOptIn } from "../pi/voice.ts";
 
 type Req = { path: string; body: any };
 
@@ -45,6 +45,7 @@ function harness(url: string, entries: any[], idle = true) {
 		on: (e: string, h: Function) => (handlers[e] = h),
 		registerCommand: (n: string, c: any) => (commands[n] = c),
 		sendUserMessage: (t: string, o?: any) => sent.push({ t, o }),
+		appendEntry: (customType: string, data: any) => entries.push({ type: "custom", customType, data }),
 	};
 	const ctx: any = {
 		isIdle: () => idle,
@@ -57,6 +58,7 @@ function harness(url: string, entries: any[], idle = true) {
 		cmd: (n: string) => commands[n].handler("", ctx),
 		settle: (aborted = false) => handlers.agent_settled({ type: "agent_settled", aborted }, ctx),
 		input: (source: string) => handlers.input({ type: "input", text: "hi", source }, ctx),
+		start: () => handlers.session_start({ type: "session_start", reason: "resume" }, ctx),
 		shutdown: () => handlers.session_shutdown({}, ctx),
 	};
 }
@@ -225,4 +227,32 @@ test("an unreachable desk is reported once and does not throw", async () => {
 	await h.settle();
 	await tick();
 	assert.equal(h.notes.filter((n) => n.startsWith("voice desk:")).length, 1);
+});
+
+test("voice-on is kept in the session: a reload restores it, voice-off restores off", async () => {
+	const desk = await standInDesk();
+	const entries = reply("Done.");
+	const first = harness(desk.url, entries);
+	await first.cmd("voice-on");
+	assert.equal(savedOptIn(entries, "sess-1"), true);
+	// A reload builds a new extension instance over the same session entries.
+	const reloaded = harness(desk.url, entries);
+	await reloaded.start();
+	await reloaded.settle();
+	await desk.turnArrived();
+	await reloaded.cmd("voice-off");
+	assert.equal(savedOptIn(entries, "sess-1"), false);
+	const again = harness(desk.url, entries);
+	await again.start();
+	const n = desk.reqs.length;
+	await again.settle();
+	await tick();
+	assert.equal(desk.reqs.length, n);
+	desk.close();
+});
+
+test("a forked session inherits the entries but not the opt-in", () => {
+	const parent = [{ type: "custom", customType: "voice-desk", data: { on: true, session: "parent" } }];
+	assert.equal(savedOptIn(parent, "parent"), true);
+	assert.equal(savedOptIn(parent, "fork"), false);
 });

@@ -303,7 +303,8 @@ the desk's log.
 `pi/voice.ts` connects a pi pane to the desk. Load it with
 `pi -e /path/to/speak/pi/voice.ts` (or copy it to `~/.pi/agent/extensions/`),
 then type `/voice-on` in a pane; `/voice-off` turns it off. It is off in every
-pane until then, and a new pane or a reload starts off again. It needs the
+new session until then; the choice is saved in the session, so `/reload` and
+`pi --continue` keep it until `/voice-off`. It needs the
 interactive pi; headless modes are not covered.
 
 When the agent settles, the extension posts its last reply to the desk's

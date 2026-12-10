@@ -5,7 +5,8 @@
  * When the agent settles, the last assistant reply goes to the desk's
  * POST /turn; the long-poll runs in the background so the pane stays usable.
  * A spoken answer arrives as a user message, as if typed. Typing in the pane
- * posts /cancel and drops the wait.
+ * posts /cancel and drops the wait. The opt-in is saved in the session, so
+ * /reload and --continue keep it; a new or forked session starts off.
  */
 import http from "node:http";
 import { basename } from "node:path";
@@ -34,6 +35,21 @@ export function lastAssistantText(entries: any[]): string {
 }
 
 const CANCEL_TIMEOUT_MS = 2000;
+
+export const ENTRY_TYPE = "voice-desk";
+
+/**
+ * The saved opt-in: the newest voice-desk marker on the branch that was written
+ * by this session. A fork copies its parent's entries, so markers carry the
+ * session id and a forked or new session starts off.
+ */
+export function savedOptIn(entries: any[], sessionId: string): boolean {
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const e = entries[i];
+		if (e?.type === "custom" && e.customType === ENTRY_TYPE && e.data?.session === sessionId) return e.data.on === true;
+	}
+	return false;
+}
 
 export default function (pi: ExtensionAPI, opts: { url?: string } = {}) {
 	const base = () => (opts.url ?? process.env.VOICE_DESK_URL ?? DEFAULT_URL).replace(/\/+$/, "");
@@ -107,6 +123,7 @@ export default function (pi: ExtensionAPI, opts: { url?: string } = {}) {
 		description: "Send each settled reply to the voice desk and take its spoken answer",
 		handler: async (_args, ctx) => {
 			enabled = true;
+			pi.appendEntry(ENTRY_TYPE, { on: true, session: ctx.sessionManager.getSessionId() });
 			ctx.ui.notify(`voice on (${base()})`, "info");
 		},
 	});
@@ -114,9 +131,16 @@ export default function (pi: ExtensionAPI, opts: { url?: string } = {}) {
 		description: "Stop talking to the voice desk in this pane",
 		handler: async (_args, ctx) => {
 			enabled = false;
+			pi.appendEntry(ENTRY_TYPE, { on: false, session: ctx.sessionManager.getSessionId() });
 			await cancelPending();
 			ctx.ui.notify("voice off", "info");
 		},
+	});
+
+	// The marker lives in the session, so /reload and --continue keep the choice
+	// while a new session starts off.
+	pi.on("session_start", async (_event, ctx) => {
+		enabled = savedOptIn(ctx.sessionManager.getBranch(), ctx.sessionManager.getSessionId());
 	});
 
 	pi.on("agent_settled", async (event, ctx) => {
