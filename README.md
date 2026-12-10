@@ -298,6 +298,21 @@ closed once the answer reaches the waiting session and left open when nobody
 was waiting. A failing write never fails a turn. Reply text is never written to
 the desk's log.
 
+### pi extension
+
+`pi/voice.ts` connects a pi pane to the desk. Load it with
+`pi -e /path/to/speak/pi/voice.ts` (or copy it to `~/.pi/agent/extensions/`),
+then type `/voice-on` in a pane; `/voice-off` turns it off. It is off in every
+pane until then, and a new pane or a reload starts off again. It needs the
+interactive pi; headless modes are not covered.
+
+When the agent settles, the extension posts its last reply to the desk's
+`POST /turn` in the background, so the pane stays usable. A spoken answer is
+injected with `pi.sendUserMessage`, so it arrives as if typed. Typing in the
+pane, `/voice-off` or quitting posts `/cancel` and drops the wait. An aborted
+run (Escape) is not sent. The desk address is `VOICE_DESK_URL` (default
+`http://127.0.0.1:8765`); an unreachable desk shows one warning in the pane.
+
 ## Voices
 
 Kokoro voice naming convention:
@@ -407,6 +422,7 @@ Response: JSON result (length-prefixed + zero terminator).
 
 ```bash
 python3 -m unittest discover -s test -v
+node --test test/pi-voice.test.ts   # pi extension (Node 22.6 or newer)
 ```
 
 Covers the voice desk (`test/test_voicedesk.py`: queueing, gate, origin and

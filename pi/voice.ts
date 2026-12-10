@@ -1,0 +1,114 @@
+/**
+ * Voice desk bridge for pi. Load with `pi -e /path/to/speak/pi/voice.ts`
+ * (or copy it into ~/.pi/agent/extensions/). Off until /voice-on in a pane.
+ *
+ * When the agent settles, the last assistant reply goes to the desk's
+ * POST /turn; the long-poll runs in the background so the pane stays usable.
+ * A spoken answer arrives as a user message, as if typed. Typing in the pane
+ * posts /cancel and drops the wait.
+ */
+import { basename } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+export const DEFAULT_URL = "http://127.0.0.1:8765";
+
+/** Text of the newest assistant message among session entries, or "". */
+export function lastAssistantText(entries: any[]): string {
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const m = entries[i]?.type === "message" ? entries[i].message : null;
+		if (m?.role !== "assistant") continue;
+		const c = m.content;
+		const text = typeof c === "string"
+			? c
+			: (Array.isArray(c) ? c : []).filter((b: any) => b?.type === "text").map((b: any) => b.text).join("\n");
+		// A tool-call-only message carries no words; keep looking back.
+		if (text.trim()) return text.trim();
+	}
+	return "";
+}
+
+export default function (pi: ExtensionAPI, opts: { fetch?: typeof fetch; url?: string } = {}) {
+	const doFetch = opts.fetch ?? fetch;
+	const base = () => (opts.url ?? process.env.VOICE_DESK_URL ?? DEFAULT_URL).replace(/\/+$/, "");
+	let enabled = false;
+	let pending: { abort: AbortController; session: string } | null = null;
+
+	const post = (path: string, body: object, signal?: AbortSignal) =>
+		doFetch(base() + path, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(body),
+			signal,
+		});
+
+	// Aborting the poll hangs up, which the desk reads as cancelled; /cancel
+	// also clears the open window and any turns this session still has queued.
+	async function cancelPending() {
+		const p = pending;
+		if (!p) return;
+		pending = null;
+		p.abort.abort();
+		await post("/cancel", { session: p.session }).catch(() => {});
+	}
+
+	async function wait(text: string, ctx: any) {
+		const session = ctx.sessionManager.getSessionId();
+		const mine = { abort: new AbortController(), session };
+		pending = mine;
+		try {
+			const r = await post("/turn", {
+				session,
+				agent: "pi",
+				speaker: basename(ctx.sessionManager.getCwd?.() ?? "") || "pi",
+				cwd: ctx.sessionManager.getCwd?.(),
+				text,
+			}, mine.abort.signal);
+			const out: any = await r.json();
+			if (pending !== mine) return;
+			pending = null;
+			if (!r.ok) throw new Error(out?.error ?? `desk answered ${r.status}`);
+			if (out.status === "replied" && typeof out.text === "string" && out.text.trim()) {
+				// Not idle means the pane moved on without the cancel being seen; queue behind it.
+				pi.sendUserMessage(out.text, ctx.isIdle() ? undefined : { deliverAs: "followUp" });
+			}
+		} catch (e: any) {
+			if (pending !== mine) return;
+			pending = null;
+			try { ctx.ui.notify(`voice desk: ${e?.message ?? e}`, "warning"); } catch {}
+		}
+	}
+
+	pi.registerCommand("voice-on", {
+		description: "Send each settled reply to the voice desk and take its spoken answer",
+		handler: async (_args, ctx) => {
+			enabled = true;
+			ctx.ui.notify(`voice on (${base()})`, "info");
+		},
+	});
+	pi.registerCommand("voice-off", {
+		description: "Stop talking to the voice desk in this pane",
+		handler: async (_args, ctx) => {
+			enabled = false;
+			await cancelPending();
+			ctx.ui.notify("voice off", "info");
+		},
+	});
+
+	pi.on("agent_settled", async (event, ctx) => {
+		if (!enabled || event.aborted) return;
+		const text = lastAssistantText(ctx.sessionManager.getBranch());
+		if (!text) return;
+		await cancelPending(); // a newer reply replaces an unanswered one
+		void wait(text, ctx);
+	});
+
+	pi.on("input", async (event) => {
+		// Our own sendUserMessage arrives with source "extension"; only typing cancels.
+		if (event.source !== "extension") await cancelPending();
+		return { action: "continue" as const };
+	});
+
+	pi.on("session_shutdown", async () => {
+		await cancelPending();
+	});
+}
