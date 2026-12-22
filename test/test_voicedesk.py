@@ -11,15 +11,19 @@ import http.client
 import json
 import os
 import pathlib
+import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
 
-from voicedesk import config, server, summary  # noqa: E402
+from voicedesk import config, server, summary, tailnet  # noqa: E402
 from voicedesk.beads import BeadStore  # noqa: E402
 from voicedesk.desk import Desk, Dropped  # noqa: E402
 from voicedesk.gate import Gate  # noqa: E402
@@ -281,6 +285,120 @@ class GateTests(unittest.TestCase):
 
         self.assertFalse(Gate(owner_of=boom, self_user=7).allows("100.64.0.5"))
         self.assertFalse(Gate(owner_of=lambda ip: 7, self_user=None).allows("100.64.0.5"))
+
+
+class FakeTailscale:
+    """A `tailscale` command on PATH that is not ready until ready() is called.
+
+    Not ready mirrors a login start: status answers without an owner and
+    `ip -4` fails because the node has no address yet.
+    """
+
+    SCRIPT = """#!/bin/sh
+d=$(dirname "$0")
+echo "$1" >> "$d/calls"
+case "$1" in
+  status) cat "$d/status" ;;
+  whois) echo '{"Node": {"User": 7}}' ;;
+  ip) [ -f "$d/ip" ] || { echo "no current Tailscale IPs; state: Starting" >&2; exit 1; }
+      cat "$d/ip" ;;
+esac
+"""
+
+    def __init__(self, test):
+        tmp = tempfile.TemporaryDirectory()
+        test.addCleanup(tmp.cleanup)
+        self.dir = pathlib.Path(tmp.name)
+        exe = self.dir / "tailscale"
+        exe.write_text(self.SCRIPT)
+        exe.chmod(0o755)
+        self.path = "%s%s%s" % (self.dir, os.pathsep, os.environ["PATH"])
+        self._status("Starting", 0, "")
+
+    def _status(self, state, user, dns):
+        new = self.dir / "status.new"
+        new.write_text(json.dumps(
+            {"BackendState": state, "Self": {"UserID": user, "DNSName": dns}}))
+        new.replace(self.dir / "status")
+
+    def ready(self, ip, dns="desk.headnet.example."):
+        self._status("Running", 7, dns)
+        new = self.dir / "ip.new"
+        new.write_text(ip + "\n")
+        new.replace(self.dir / "ip")
+
+    def asked(self, command):
+        calls = self.dir / "calls"
+        return calls.read_text().split().count(command) if calls.exists() else 0
+
+
+class LateTailscaleTests(unittest.TestCase):
+    """Stated intent (SPEA-11): the desk serves loopback at once and, started
+    before Tailscale is ready, serves the tailnet address once it is, reading
+    the owner and DNS name again, with no restart."""
+
+    def start_desk(self, ts, listen):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        cfg = ts.dir / "config.json"
+        cfg.write_text(json.dumps({"listen": listen, "port": self.port, "tailnet_retry_s": 0.05,
+                                   "inbox": {"enabled": False}}))
+        self.log = ts.dir / "desk.log"
+        with self.log.open("w") as out:
+            p = subprocess.Popen([sys.executable, str(ROOT / "bin" / "voice-desk")], stderr=out,
+                                 env=dict(os.environ, PATH=ts.path, VOICE_DESK_CONFIG=str(cfg)))
+        self.addCleanup(p.wait, 10)
+        self.addCleanup(p.terminate)
+
+    def status(self, host="127.0.0.1"):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            c.request("GET", "/state", headers={"Host": host})
+            return c.getresponse().status
+        except ConnectionRefusedError:
+            return None
+        finally:
+            c.close()
+
+    def test_address_is_bound_and_dns_name_read_once_tailscale_is_ready(self):
+        ts = FakeTailscale(self)
+        # Loopback stands in for the tailnet address: it is the one address a
+        # test can bind, so it is the only one listed.
+        self.start_desk(ts, ["tailscale"])
+        until(lambda: ts.asked("status") >= 2)
+        self.assertIsNone(self.status())
+        ts.ready("127.0.0.1")
+        # Not a .ts.net name, so only the re-read DNS name lets this Host in.
+        until(lambda: self.status("desk.headnet.example") == 200)
+
+    def test_loopback_serves_while_waiting_and_the_wait_is_logged_once(self):
+        ts = FakeTailscale(self)
+        self.start_desk(ts, ["127.0.0.1", "tailscale"])
+        until(lambda: self.status() == 200)
+        until(lambda: ts.asked("status") >= 4)
+        self.assertEqual(self.log.read_text().count("tailscale not ready"), 1)
+
+    def test_tailnet_peer_is_allowed_once_the_owner_is_known(self):
+        ts = FakeTailscale(self)
+        gate, stop, bound = Gate(), threading.Event(), []
+
+        def attach(user, dns, ip):
+            gate.identify(user)
+            bound.append((dns, ip))
+
+        with mock.patch.dict(os.environ, {"PATH": ts.path}):
+            self.assertFalse(gate.allows("100.64.0.5"))
+            th = threading.Thread(target=tailnet.join, daemon=True,
+                                  args=(True, attach, stop, lambda *a: None, 0.05))
+            th.start()
+            self.addCleanup(stop.set)
+            until(lambda: ts.asked("status") >= 2)
+            self.assertEqual(bound, [])  # owner 0 is not ready
+            ts.ready("100.64.0.2")
+            th.join(5)
+            self.assertEqual(bound, [("desk.headnet.example", "100.64.0.2")])
+            self.assertTrue(gate.allows("100.64.0.5"))
 
 
 class HttpTests(unittest.TestCase):

@@ -3,14 +3,13 @@
 
 import os
 import signal
-import subprocess
 import sys
 import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 
-from voicedesk import config, gate as gatemod, server, summary  # noqa: E402
+from voicedesk import config, gate as gatemod, server, summary, tailnet  # noqa: E402
 from voicedesk.beads import BeadStore  # noqa: E402
 from voicedesk.desk import Desk  # noqa: E402
 
@@ -21,30 +20,35 @@ def log(fmt, *args):
 
 def main():
     cfg = config.load()
-    self_user, self_dns = None, ""
-    try:
-        self_user, self_dns = gatemod.tailscale_self()
-    except Exception as e:
-        log("tailscale unavailable (%s): loopback only", type(e).__name__)
-    addrs = []
-    for a in cfg["listen"]:
-        if a == "tailscale":
-            try:
-                a = subprocess.run(["tailscale", "ip", "-4"], capture_output=True,
-                                   text=True, timeout=10, check=True).stdout.split()[0]
-            except Exception:
-                continue
-        addrs.append(a)
+    addrs = [a for a in cfg["listen"] if a != "tailscale"]
+    want_ip = "tailscale" in cfg["listen"]
     scfg = cfg["summary"]
     desk = Desk(lambda t: summary.summarize(t, scfg),
                 BeadStore(cfg["inbox"], log=log), log)
-    servers = server.serve(desk, gatemod.Gate(self_user=self_user), cfg, log, addrs, self_dns)
-    log("voice-desk listening on %s:%d summary=%s/%s", ",".join(addrs), cfg["port"],
+    gate = gatemod.Gate()
+    self_dns = ""
+    handler = server.make_handler(desk, gate, cfg, log, lambda: self_dns)
+    servers = [server.listen(handler, a, cfg["port"]) for a in addrs]
+    log("voice-desk listening on %s:%d summary=%s/%s", ",".join(addrs) or "tailnet only", cfg["port"],
         scfg["provider"], scfg["model"])
+
+    def attach(user, dns, ip):
+        nonlocal self_dns
+        # Before the bind, so the first tailnet request meets the real values.
+        gate.identify(user)
+        self_dns = dns
+        if ip:
+            servers.append(server.listen(handler, ip, cfg["port"]))
+            log("voice-desk listening on tailnet %s:%d", ip, cfg["port"])
+
     stop = threading.Event()
     for s in (signal.SIGINT, signal.SIGTERM):
         signal.signal(s, lambda *_: stop.set())
+    joiner = threading.Thread(target=tailnet.join, daemon=True,
+                              args=(want_ip, attach, stop, log, cfg["tailnet_retry_s"]))
+    joiner.start()
     stop.wait()
+    joiner.join(1)  # no server may be added while they are shut down
     for s in servers:
         s.shutdown()
 

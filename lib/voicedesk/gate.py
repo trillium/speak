@@ -29,6 +29,13 @@ def tailscale_self():
     return st["Self"]["UserID"], st["Self"].get("DNSName", "").rstrip(".")
 
 
+def tailscale_ip():
+    r = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=10)
+    if r.returncode != 0 or not r.stdout.split():
+        raise RuntimeError("tailscale ip rc=%d" % r.returncode)
+    return r.stdout.split()[0]
+
+
 class Gate:
     def __init__(self, owner_of=tailscale_owner, self_user=None, ttl=60, clock=time.monotonic):
         self._owner_of = owner_of
@@ -36,6 +43,11 @@ class Gate:
         self._ttl = ttl
         self._clock = clock
         self._cache = {}
+
+    def identify(self, self_user):
+        """Set this node's owner once Tailscale reports it."""
+        self._self_user = self_user
+        self._cache = {}  # refusals made without an owner no longer hold
 
     def allows(self, peer_ip):
         try:

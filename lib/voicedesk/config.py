@@ -16,10 +16,11 @@ CONFIG_PATH = pathlib.Path(os.environ.get(
 ))
 
 DEFAULTS = {
-    # Loopback is the local machine; "tailscale" resolves to this node's
-    # tailnet address at startup. Nothing else is ever bound.
+    # Loopback is the local machine; "tailscale" is this node's tailnet
+    # address, bound once Tailscale is ready. Nothing else is ever bound.
     "listen": ["127.0.0.1", "tailscale"],
     "port": 8765,
+    "tailnet_retry_s": 5,
     "turn_timeout_s": 1800,
     "max_body_bytes": 262144,
     "summary": {
