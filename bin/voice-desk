@@ -48,7 +48,7 @@ def main():
                               args=(want_ip, attach, stop, log, cfg["tailnet_retry_s"]))
     joiner.start()
     stop.wait()
-    joiner.join(1)  # no server may be added while they are shut down
+    joiner.join(1)  # lets an attach in progress finish, so its server is shut down too
     for s in servers:
         s.shutdown()
 
