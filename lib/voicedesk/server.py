@@ -43,7 +43,7 @@ def icon_png(size=180):
             + chunk(b"IEND", b""))
 
 
-def make_handler(desk, gate, cfg, log, self_dns=""):
+def make_handler(desk, gate, cfg, log, self_dns=lambda: ""):
     max_body = cfg["max_body_bytes"]
     default_timeout = cfg["turn_timeout_s"]
     icon = icon_png()
@@ -55,7 +55,8 @@ def make_handler(desk, gate, cfg, log, self_dns=""):
             return True
         except ValueError:
             pass
-        return name == "localhost" or (bool(self_dns) and name == self_dns) or name.endswith(".ts.net")
+        own = self_dns()  # asked per request: unknown until Tailscale is ready
+        return name == "localhost" or (bool(own) and name == own) or name.endswith(".ts.net")
 
     class H(BaseHTTPRequestHandler):
         server_version = "voice-desk"
@@ -187,14 +188,10 @@ def make_handler(desk, gate, cfg, log, self_dns=""):
     return H
 
 
-def serve(desk, gate, cfg, log, addrs, self_dns=""):
-    """Start one server per address; return them (caller shuts them down)."""
-    handler = make_handler(desk, gate, cfg, log, self_dns)
-    servers = []
-    for a in addrs:
-        cls = ThreadingHTTPServer
-        cls.daemon_threads = True
-        s = cls((a, cfg["port"]), handler)
-        threading.Thread(target=s.serve_forever, daemon=True).start()
-        servers.append(s)
-    return servers
+def listen(handler, addr, port):
+    """Start serving one address; return the server (caller shuts it down)."""
+    cls = ThreadingHTTPServer
+    cls.daemon_threads = True
+    s = cls((addr, port), handler)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s

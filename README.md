@@ -269,6 +269,12 @@ One turn runs at a time; later turns queue in arrival order. A hook that hangs u
 refused with 403, as are a foreign `Host` header and any request whose `Origin` is not the desk's own; a POST whose `Content-Type` is not exactly `application/json` gets 415. Listening is bound only to the
 addresses in `listen`.
 
+**Late Tailscale.** At login the desk can start before Tailscale is ready.
+Loopback is served at once; the desk then asks Tailscale every
+`tailnet_retry_s` seconds (5) until it has this node's owner and address,
+reads the DNS name with them, and binds the tailnet address without a restart.
+The log says once that it is waiting and once when the address is bound.
+
 **Summary model (configuration).** `~/.config/voice-desk/config.json`
 (`VOICE_DESK_CONFIG` overrides the path) is merged over the defaults in
 `lib/voicedesk/config.py`. The default is a local Qwen3.5-4B behind an
@@ -427,6 +433,6 @@ node --test test/pi-voice.test.ts   # pi extension (Node 22.18, 23.6 or newer)
 ```
 
 Covers the voice desk (`test/test_voicedesk.py`: queueing, gate, origin and
-content-type checks, beads, summary configuration) and the Deepgram engine (voice/API-key/URL validation, request shape,
+content-type checks, beads, summary configuration, late Tailscale start) and the Deepgram engine (voice/API-key/URL validation, request shape,
 `--engine`/settings wiring in `bin/speak`, daemon render path) with the network
 stubbed; no API key or live call is needed.
