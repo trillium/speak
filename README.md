@@ -433,6 +433,6 @@ node --test test/pi-voice.test.ts   # pi extension (Node 22.18, 23.6 or newer)
 ```
 
 Covers the voice desk (`test/test_voicedesk.py`: queueing, gate, origin and
-content-type checks, beads, summary configuration) and the Deepgram engine (voice/API-key/URL validation, request shape,
+content-type checks, beads, summary configuration, late Tailscale start) and the Deepgram engine (voice/API-key/URL validation, request shape,
 `--engine`/settings wiring in `bin/speak`, daemon render path) with the network
 stubbed; no API key or live call is needed.
